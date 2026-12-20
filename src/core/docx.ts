@@ -1,11 +1,10 @@
 import JSZip from 'jszip';
-import { parseXml, serializeXml } from './xml';
 
 export interface DocxParts {
   zip: JSZip;
-  stylesXml: string | null;   // word/styles.xml
-  documentXml: string;        // word/document.xml (обязателен)
-  settingsXml: string | null; // word/settings.xml
+  stylesXml: string | null;
+  documentXml: string;
+  settingsXml: string | null;
 }
 
 export async function readDocx(file: File): Promise<DocxParts> {
@@ -43,5 +42,9 @@ export async function writeDocx(
   if (overrides.settingsXml !== undefined) {
     parts.zip.file('word/settings.xml', overrides.settingsXml);
   }
-  return parts.zip.generateAsync({ type: 'blob', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' });
+
+  return parts.zip.generateAsync({
+    type: 'blob',
+    mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  });
 }
