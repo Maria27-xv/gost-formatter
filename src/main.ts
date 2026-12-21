@@ -1,5 +1,6 @@
 import './style.css';
 import { readDocx, writeDocx } from './core/docx';
+import { analyzeDocx, type DocxAnalysis } from './core/analyzer';
 import { applyStyles } from './core/styles';
 import { applySection } from './core/section';
 import { postprocess } from './core/postprocess';
@@ -78,6 +79,7 @@ app.innerHTML = `
     </div>
 
     <div id="status" class="status"></div>
+    <section id="analysisPanel" class="analysis-panel" hidden aria-live="polite"></section>
   </section>
 
   <div class="modal-backdrop" id="modalClean">
@@ -270,6 +272,7 @@ const pickBtn = document.getElementById('pickBtn')!;
 const fileActions = document.getElementById('fileActions')!;
 const replaceBtn = document.getElementById('replaceBtn') as HTMLButtonElement;
 const editBtn = document.getElementById('editBtn') as HTMLButtonElement;
+const analysisPanel = document.getElementById('analysisPanel') as HTMLElement;
 
 const btnClean = document.getElementById('btnClean') as HTMLButtonElement;
 const btnPageNum = document.getElementById('btnPageNum') as HTMLButtonElement;
@@ -344,7 +347,7 @@ bindInput('tpCityYear', 'cityAndYear');
 
 let currentFile: File | null = null;
 
-function setFile(file: File): void {
+async function setFile(file: File): Promise<void> {
   if (!file.name.toLowerCase().endsWith('.docx')) {
     setStatus('Нужен файл .docx', 'error');
     return;
@@ -352,11 +355,53 @@ function setFile(file: File): void {
   currentFile = file;
   dropCard.classList.add('has-file');
   dropIcon.textContent = '📄';
-  dropTitle.innerHTML = `<span class="file-name">${file.name}</span>`;
+  dropTitle.textContent = file.name;
   dropHint.textContent = 'Файл готов к обработке';
   pickBtn.style.display = 'none';
   fileActions.style.display = 'flex';
-  setStatus('');
+  analysisPanel.hidden = false;
+  analysisPanel.innerHTML = '<div class="analysis-loading">Анализируем структуру DOCX…</div>';
+  setStatus('Файл принят. Выполняем первичный анализ…', 'info');
+  try {
+    const analysis = await analyzeDocx(await readDocx(file));
+    if (currentFile !== file) return;
+    renderAnalysis(analysis);
+    setStatus('Первичный анализ завершён. Документ готов к следующему этапу.', 'success');
+  } catch (error) {
+    if (currentFile !== file) return;
+    analysisPanel.replaceChildren();
+    analysisPanel.hidden = true;
+    setStatus('Не удалось проанализировать DOCX: ' + (error as Error).message, 'error');
+  }
+}
+
+function renderAnalysis(analysis: DocxAnalysis): void {
+  analysisPanel.replaceChildren();
+  const heading = document.createElement('h2');
+  heading.textContent = 'Предварительный анализ документа';
+  const intro = document.createElement('p');
+  intro.className = 'analysis-intro';
+  intro.textContent = 'Это инвентаризация содержимого DOCX, а не автоматическое решение об удалении объектов. Подозрительные элементы сначала отмечаются для проверки.';
+  const metrics = document.createElement('div');
+  metrics.className = 'analysis-metrics';
+  for (const metric of analysis.metrics) {
+    const card = document.createElement('article');
+    card.className = 'analysis-metric';
+    const label = document.createElement('span'); label.textContent = metric.label;
+    const value = document.createElement('strong'); value.textContent = String(metric.value);
+    card.append(label, value);
+    if (metric.note) { const note = document.createElement('small'); note.textContent = metric.note; card.append(note); }
+    metrics.append(card);
+  }
+  const findingsTitle = document.createElement('h3'); findingsTitle.textContent = 'Что требует внимания';
+  const findings = document.createElement('div'); findings.className = 'analysis-findings';
+  for (const finding of analysis.findings) {
+    const item = document.createElement('article'); item.className = `analysis-finding ${finding.level}`;
+    const title = document.createElement('strong'); title.textContent = finding.title;
+    const detail = document.createElement('p'); detail.textContent = finding.detail;
+    item.append(title, detail); findings.append(item);
+  }
+  analysisPanel.append(heading, intro, metrics, findingsTitle, findings);
 }
 
 function resetCard(): void {
@@ -369,6 +414,8 @@ function resetCard(): void {
   pickBtn.style.display = '';
   fileActions.style.display = 'none';
   setStatus('');
+  analysisPanel.hidden = true;
+  analysisPanel.replaceChildren();
 }
 
 fileInput.addEventListener('change', () => {
