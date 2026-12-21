@@ -48,14 +48,165 @@ function uniqueCounts(values: string[]): string {
     .join(', ');
 }
 
+
+interface StyleInfo {
+  id: string;
+  name: string;
+  basedOn: string | null;
+  outlineLevel: number | null;
+  numId: string | null;
+  ilvl: string | null;
+}
+
+function child(parent: Element | undefined, name: string): Element | undefined {
+  if (!parent) return undefined;
+  return Array.from(parent.children).find(el => el.namespaceURI === W && el.localName === name);
+}
+
+function paragraphStyleId(paragraph: Element): string | null {
+  const pPr = child(paragraph, 'pPr');
+  const pStyle = child(pPr, 'pStyle');
+  return pStyle ? attr(pStyle, 'val') : null;
+}
+
+function readStyles(stylesDoc: Document | null): Map<string, StyleInfo> {
+  const result = new Map<string, StyleInfo>();
+  if (!stylesDoc) return result;
+
+  for (const style of elements(stylesDoc, W, 'style')) {
+    if (attr(style, 'type') !== 'paragraph') continue;
+    const id = attr(style, 'styleId');
+    if (!id) continue;
+
+    const nameEl = child(style, 'name');
+    const basedOnEl = child(style, 'basedOn');
+    const pPr = child(style, 'pPr');
+    const outline = child(pPr, 'outlineLvl');
+    const numPr = child(pPr, 'numPr');
+    const numIdEl = child(numPr, 'numId');
+    const ilvlEl = child(numPr, 'ilvl');
+
+    result.set(id, {
+      id,
+      name: nameEl ? (attr(nameEl, 'val') ?? id) : id,
+      basedOn: basedOnEl ? attr(basedOnEl, 'val') : null,
+      outlineLevel: outline && attr(outline, 'val') !== null ? Number(attr(outline, 'val')) : null,
+      numId: numIdEl ? attr(numIdEl, 'val') : null,
+      ilvl: ilvlEl ? attr(ilvlEl, 'val') : null,
+    });
+  }
+  return result;
+}
+
+function inheritedStyleValue(
+  styleId: string | null,
+  styles: Map<string, StyleInfo>,
+  key: 'outlineLevel' | 'numId' | 'ilvl',
+): number | string | null {
+  const visited = new Set<string>();
+  let current = styleId;
+  while (current && !visited.has(current)) {
+    visited.add(current);
+    const info = styles.get(current);
+    if (!info) break;
+    const value = info[key];
+    if (value !== null) return value;
+    current = info.basedOn;
+  }
+  return null;
+}
+
+function paragraphNumbering(
+  paragraph: Element,
+  styleId: string | null,
+  styles: Map<string, StyleInfo>,
+): { numId: string | null; ilvl: string | null } {
+  const numPr = child(child(paragraph, 'pPr'), 'numPr');
+  const directNumId = child(numPr, 'numId');
+  const directIlvl = child(numPr, 'ilvl');
+  return {
+    numId: directNumId ? attr(directNumId, 'val') : inheritedStyleValue(styleId, styles, 'numId') as string | null,
+    ilvl: directIlvl ? attr(directIlvl, 'val') : inheritedStyleValue(styleId, styles, 'ilvl') as string | null,
+  };
+}
+
+function paragraphText(paragraph: Element): string {
+  return elements(paragraph, W, 't').map(node => node.textContent ?? '').join('').trim();
+}
+
+
+function styleIsHeading(styleId: string | null, styles: Map<string, StyleInfo>): boolean {
+  const visited = new Set<string>();
+  let current = styleId;
+  while (current && !visited.has(current)) {
+    visited.add(current);
+    const info = styles.get(current);
+    if (!info) break;
+    if (/heading|заголовок|title/i.test(`${info.id} ${info.name}`)) return true;
+    current = info.basedOn;
+  }
+  return false;
+}
+
+function paragraphLooksLikeHeading(paragraph: Element): boolean {
+  const pPr = child(paragraph, 'pPr');
+  const jc = child(pPr, 'jc');
+  const alignment = jc ? attr(jc, 'val') : null;
+  const runs = elements(paragraph, W, 'r');
+  let bold = false;
+  let maxSize = 0;
+  for (const run of runs) {
+    const rPr = child(run, 'rPr');
+    if (child(rPr, 'b')) bold = true;
+    const size = child(rPr, 'sz');
+    const value = size ? Number(attr(size, 'val')) : 0;
+    if (Number.isFinite(value)) maxSize = Math.max(maxSize, value);
+  }
+  const text = paragraphText(paragraph);
+  // Conservative candidate only: this never promotes text automatically.
+  return text.length > 0 && text.length <= 180 && (bold || maxSize >= 30 || alignment === 'center');
+}
+
 export async function analyzeDocx(parts: DocxParts): Promise<DocxAnalysis> {
   const doc = parse(parts.documentXml);
   if (!doc) throw new Error('Не удалось прочитать структуру основного документа DOCX.');
 
   const stylesXml = parts.stylesXml ?? await parts.zip.file('word/styles.xml')?.async('string') ?? null;
   const stylesDoc = parse(stylesXml);
+  const styleMap = readStyles(stylesDoc);
   const body = doc.getElementsByTagNameNS(W, 'body')[0] ?? doc.documentElement;
   const paragraphs = elements(body, W, 'p');
+
+  let semanticHeadings = 0;
+  let outlineHeadings = 0;
+  let heuristicHeadingCandidates = 0;
+  let numberedParagraphs = 0;
+  const numberingLevels = new Set<string>();
+  const headingLevels = new Set<number>();
+
+  for (const paragraph of paragraphs) {
+    const styleId = paragraphStyleId(paragraph);
+    const styleHeading = styleIsHeading(styleId, styleMap);
+    const pPr = child(paragraph, 'pPr');
+    const directOutline = child(pPr, 'outlineLvl');
+    const outlineLevel = directOutline && attr(directOutline, 'val') !== null
+      ? Number(attr(directOutline, 'val'))
+      : inheritedStyleValue(styleId, styleMap, 'outlineLevel');
+    if (styleHeading) semanticHeadings += 1;
+    if (typeof outlineLevel === 'number' && outlineLevel >= 0 && outlineLevel <= 8) {
+      outlineHeadings += 1;
+      headingLevels.add(outlineLevel + 1);
+    }
+    if (!styleHeading && outlineLevel === null && paragraphLooksLikeHeading(paragraph)) {
+      heuristicHeadingCandidates += 1;
+    }
+
+    const numbering = paragraphNumbering(paragraph, styleId, styleMap);
+    if (numbering.numId && numbering.numId !== '0') {
+      numberedParagraphs += 1;
+      numberingLevels.add(numbering.ilvl ?? '0');
+    }
+  }
   const tables = elements(body, W, 'tbl');
   const rows = elements(body, W, 'tr');
   const cells = elements(body, W, 'tc');
@@ -98,13 +249,8 @@ export async function analyzeDocx(parts: DocxParts): Promise<DocxAnalysis> {
   const hyperlinks = elements(body, W, 'hyperlink').length;
   const revisions = elements(body, W, 'ins').length + elements(body, W, 'del').length;
   const comments = elements(body, W, 'commentRangeStart').length;
-  const lists = paragraphs.filter(p => elements(p, W, 'numPr').length > 0).length;
-  const headingStyles = paragraphs.filter(p => {
-    const pPr = elements(p, W, 'pPr')[0];
-    const pStyle = pPr ? elements(pPr, W, 'pStyle')[0] : undefined;
-    const id = pStyle ? attr(pStyle, 'val') ?? '' : '';
-    return /heading|заголовок|title/i.test(id);
-  }).length;
+  const lists = numberedParagraphs;
+  const headingStyles = semanticHeadings;
   const styleCount = stylesDoc ? elements(stylesDoc, W, 'style').length : 0;
   const mediaFiles = Object.keys(parts.zip.files).filter(name => /^word\/media\//i.test(name) && !parts.zip.files[name].dir);
   const headerFiles = Object.keys(parts.zip.files).filter(name => /^word\/header\d*\.xml$/i.test(name));
@@ -123,7 +269,9 @@ export async function analyzeDocx(parts: DocxParts): Promise<DocxAnalysis> {
   if (contentControls > 0 || altChunks > 0) findings.push({ level: 'review', title: 'Встроенные и управляемые блоки', detail: `${contentControls} content controls и ${altChunks} altChunk-блоков. Их содержимое и назначение нужно сохранить при преобразовании.` });
   if (revisions > 0 || comments > 0) findings.push({ level: 'review', title: 'Исправления и комментарии', detail: `${revisions} элементов отслеживаемых изменений и ${comments} маркеров комментариев. Их нельзя молча удалять.` });
   if (pageBreaks > 0 || manualBreaks > 0) findings.push({ level: 'info', title: 'Разрывы', detail: `${pageBreaks} явных разрывов страниц/начала со следующей страницы и ${manualBreaks} ручных разрывов строк/страниц. Нужно отличать полезные разрывы от случайных.` });
-  if (headingStyles === 0 && nonEmptyParagraphs.length > 0) findings.push({ level: 'review', title: 'Заголовки не размечены стилями', detail: 'Не найдены абзацы со стилями Heading/Заголовок. Позже добавим распознавание заголовков по структуре и визуальным признакам.' });
+  if (headingStyles === 0 && outlineHeadings === 0 && nonEmptyParagraphs.length > 0) findings.push({ level: 'review', title: 'Заголовки не размечены структурно', detail: 'Не найдены стили Heading/Заголовок и уровни outlineLvl. Возможные заголовки по визуальным признакам показаны отдельно и не будут автоматически переоформляться без подтверждения.' });
+  if (heuristicHeadingCandidates > 0) findings.push({ level: 'review', title: 'Возможные заголовки по оформлению', detail: `Найдено ${heuristicHeadingCandidates} абзацев с признаками заголовка (жирный текст, увеличенный размер или выравнивание по центру). Это только кандидаты: визуальное оформление само по себе не доказывает, что абзац является заголовком.` });
+  if (numberedParagraphs > 0) findings.push({ level: 'info', title: 'Нумерованные и маркированные абзацы', detail: `Найдено ${numberedParagraphs} абзацев с прямой или унаследованной нумерацией; уровней списка: ${numberingLevels.size}. Определение конкретного вида маркера будет уточняться по numbering.xml.` });
   if (findings.length === 0) findings.push({ level: 'info', title: 'Явных структурных аномалий не обнаружено', detail: 'Это первичный XML-анализ; визуальная проверка страниц всё равно может выявить проблемы.' });
 
   const metrics: AnalysisMetric[] = [
@@ -131,8 +279,10 @@ export async function analyzeDocx(parts: DocxParts): Promise<DocxAnalysis> {
     { label: 'Символы текста', value: text.length },
     { label: 'Таблицы', value: tables.length, note: `${rows.length} строк · ${cells.length} ячеек` },
     { label: 'Графические контейнеры', value: drawingObjects, note: `${mediaFiles.length} файлов изображений · ${vmlShapes} VML-фигур · ${textBoxes} текстовых блоков` },
-    { label: 'Списки', value: lists },
-    { label: 'Распознанные стили заголовков', value: headingStyles },
+     { label: 'Абзацы списков', value: lists, note: `${numberingLevels.size} уровней нумерации · учитывается наследование стилей` },
+    { label: 'Заголовки по стилям', value: semanticHeadings },
+    { label: 'Заголовки по outlineLvl', value: outlineHeadings, note: headingLevels.size ? `Уровни: ${[...headingLevels].sort().join(', ')}` : 'уровни не заданы' },
+    { label: 'Кандидаты в заголовки', value: heuristicHeadingCandidates, note: 'Требуют проверки; не считаются подтверждёнными заголовками' },
     { label: 'Стили документа', value: styleCount },
     { label: 'Секции документа', value: sectionProperties.length },
     { label: 'Колонтитулы', value: `${headerFiles.length} верхних · ${footerFiles.length} нижних` },

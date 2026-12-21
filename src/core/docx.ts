@@ -5,6 +5,7 @@ export interface DocxParts {
   stylesXml: string | null;
   documentXml: string;
   settingsXml: string | null;
+  numberingXml: string | null;
 }
 
 export async function readDocx(file: File): Promise<DocxParts> {
@@ -22,7 +23,12 @@ export async function readDocx(file: File): Promise<DocxParts> {
   const settingsFile = zip.file('word/settings.xml');
   const settingsXml = settingsFile ? await settingsFile.async('string') : null;
 
-  return { zip, stylesXml, documentXml, settingsXml };
+  // Нумерация хранится отдельно от document.xml: здесь находятся
+  // определения абзацных/символьных нумерационных стилей и уровней списков.
+  const numberingFile = zip.file('word/numbering.xml');
+  const numberingXml = numberingFile ? await numberingFile.async('string') : null;
+
+  return { zip, stylesXml, documentXml, settingsXml, numberingXml };
 }
 
 export async function writeDocx(
@@ -31,6 +37,7 @@ export async function writeDocx(
     stylesXml?: string;
     documentXml?: string;
     settingsXml?: string;
+    numberingXml?: string;
     pageNumbers?: boolean;
     pageNumberPosition?: 'top' | 'bottom';
     hasTitlePage?: boolean;
@@ -44,6 +51,13 @@ export async function writeDocx(
   }
   if (overrides.settingsXml !== undefined) {
     parts.zip.file('word/settings.xml', overrides.settingsXml);
+  }
+  if (overrides.numberingXml !== undefined) {
+    // Не создаём numbering.xml, если его не было: переданный override
+    // предназначен для обновления уже существующей части DOCX.
+    if (parts.zip.file('word/numbering.xml')) {
+      parts.zip.file('word/numbering.xml', overrides.numberingXml);
+    }
   }
 
   if (overrides.pageNumbers) {
@@ -133,7 +147,6 @@ async function configurePageNumbers(
   const W_NS = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
   const R_NS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
 
-  // Удаляем все существующие ссылки на колонтитулы, чтобы не было конфликтов
   for (const ref of [
     ...Array.from(doc.getElementsByTagNameNS(W_NS, 'headerReference')),
     ...Array.from(doc.getElementsByTagNameNS(W_NS, 'footerReference')),
@@ -162,7 +175,6 @@ async function configurePageNumbers(
       else sectPr.appendChild(tp);
     }
   } else {
-    // Без титульника нумерация идёт с 1 страницы
     addRef('default', idDefault);
     const titlePg = sectPr.getElementsByTagNameNS(W_NS, 'titlePg')[0];
     if (titlePg) titlePg.remove();

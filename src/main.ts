@@ -461,7 +461,12 @@ editBtn.addEventListener('click', async () => {
 
     const parts = await readDocx(currentFile);
     const newStyles = parts.stylesXml ? applyStyles(parts.stylesXml, GOST_PRESET) : undefined;
-    let newDocument = applySection(parts.documentXml, GOST_PRESET, options);
+    let newDocument = applySection(
+      parts.documentXml,
+      GOST_PRESET,
+      options,
+      parts.stylesXml,
+    );
     newDocument = postprocess(newDocument, GOST_PRESET, options);
 
     const blob = await writeDocx(parts, {
