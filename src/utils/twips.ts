@@ -9,6 +9,11 @@ export function ptToTwips(pt: number): number {
   return Math.round(pt * PT_TO_TWIPS);
 }
 
+/** OOXML w:sz and w:szCs are measured in half-points, not twips. */
+export function ptToHalfPoints(pt: number): number {
+  return Math.round(pt * 2);
+}
+
 export function twipsToCm(twips: number): number {
   return twips / CM_TO_TWIPS;
 }
