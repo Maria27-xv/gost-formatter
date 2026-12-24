@@ -2,7 +2,10 @@ import './style.css';
 import { readDocx, writeDocx } from './core/docx';
 import { analyzeDocx, type DocxAnalysis } from './core/analyzer';
 import { applyStyles } from './core/styles';
-import { applySection } from './core/section';
+import {
+  applySection,
+  normalizeNumberingXml,
+} from './core/section';
 import { postprocess } from './core/postprocess';
 import { GOST_PRESET, DEFAULT_OPTIONS } from './presets/gost';
 import type { TransformOptions } from './presets/types';
@@ -89,7 +92,7 @@ app.innerHTML = `
         <button class="modal-close" data-close="modalClean">✕</button>
       </div>
       <div class="modal-body">
-        <label>Убирать ручные отступы, табы, пустые абзацы и лишние разрывы страниц.</label>
+        <label>Сокращать повторяющиеся пустые абзацы. Табуляции и разрывы сохраняются, если могут быть значимыми.</label>
         <div class="segmented" id="segClean">
           <button type="button" data-val="on" class="active">Включено</button>
           <button type="button" data-val="off">Выключено</button>
@@ -231,7 +234,7 @@ app.innerHTML = `
         <div class="feature">
           <div class="ico">🧹</div>
           <h3>Чистка «слайдовых» дыр</h3>
-          <p>Убираем ручные отступы, табы, пустые абзацы и лишние разрывы.</p>
+          <p>Сокращаем повторяющиеся пустые абзацы, сохраняя табуляции и значимые разрывы.</p>
         </div>
         <div class="feature">
           <div class="ico">📊</div>
@@ -253,8 +256,13 @@ app.innerHTML = `
 const themeToggle = document.getElementById('themeToggle') as HTMLButtonElement;
 const savedTheme = localStorage.getItem('theme') ?? 'dark';
 document.documentElement.dataset.theme = savedTheme;
+
 themeToggle.addEventListener('click', () => {
-  const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+  const next =
+    document.documentElement.dataset.theme === 'dark'
+      ? 'light'
+      : 'dark';
+
   document.documentElement.dataset.theme = next;
   localStorage.setItem('theme', next);
 });
@@ -282,16 +290,22 @@ const btnTitlePage = document.getElementById('btnTitlePage') as HTMLButtonElemen
 function openModal(id: string): void {
   document.getElementById(id)?.classList.add('open');
 }
+
 function closeModal(id: string): void {
   document.getElementById(id)?.classList.remove('open');
 }
 
 document.querySelectorAll('[data-close]').forEach(btn => {
-  btn.addEventListener('click', () => closeModal((btn as HTMLElement).dataset.close!));
+  btn.addEventListener('click', () => {
+    closeModal((btn as HTMLElement).dataset.close!);
+  });
 });
+
 document.querySelectorAll('.modal-backdrop').forEach(backdrop => {
-  backdrop.addEventListener('click', (e) => {
-    if (e.target === backdrop) backdrop.classList.remove('open');
+  backdrop.addEventListener('click', e => {
+    if (e.target === backdrop) {
+      backdrop.classList.remove('open');
+    }
   });
 });
 
@@ -300,42 +314,60 @@ btnPageNum.addEventListener('click', () => openModal('modalPageNum'));
 btnLetterhead.addEventListener('click', () => openModal('modalLetterhead'));
 btnTitlePage.addEventListener('click', () => openModal('modalTitlePage'));
 
-function setupSegment(id: string, onChange: (val: string) => void): void {
+function setupSegment(
+  id: string,
+  onChange: (val: string) => void,
+): void {
   const seg = document.getElementById(id)!;
-  seg.addEventListener('click', (e) => {
+
+  seg.addEventListener('click', e => {
     const target = e.target as HTMLElement;
+
     if (target.tagName !== 'BUTTON') return;
-    seg.querySelectorAll('button').forEach(b => b.classList.toggle('active', b === target));
+
+    seg.querySelectorAll('button').forEach(button => {
+      button.classList.toggle('active', button === target);
+    });
+
     onChange(target.dataset.val!);
   });
 }
 
-setupSegment('segClean', (val) => {
+setupSegment('segClean', val => {
   state.cleanManualSpacing = val === 'on';
   btnClean.classList.toggle('active', state.cleanManualSpacing);
 });
-setupSegment('segPageNum', (val) => {
+
+setupSegment('segPageNum', val => {
   state.pageNumbers = val === 'on';
   btnPageNum.classList.toggle('active', state.pageNumbers);
 });
-setupSegment('segPos', (val) => {
+
+setupSegment('segPos', val => {
   pageNumberPosition = val as 'top' | 'bottom';
 });
-setupSegment('segLetterhead', (val) => {
+
+setupSegment('segLetterhead', val => {
   state.addLetterhead = val === 'on';
   btnLetterhead.classList.toggle('active', state.addLetterhead);
 });
-setupSegment('segTitle', (val) => {
+
+setupSegment('segTitle', val => {
   state.addTitlePage = val === 'on';
   btnTitlePage.classList.toggle('active', state.addTitlePage);
 });
 
-const bindInput = (id: string, key: keyof TransformOptions) => {
+const bindInput = (
+  id: string,
+  key: keyof TransformOptions,
+) => {
   const el = document.getElementById(id) as HTMLInputElement | null;
+
   el?.addEventListener('input', () => {
     (state[key] as string) = el.value;
   });
 };
+
 bindInput('orgName', 'organizationName');
 bindInput('tpOrg', 'organizationName');
 bindInput('tpType', 'documentType');
@@ -352,6 +384,7 @@ async function setFile(file: File): Promise<void> {
     setStatus('Нужен файл .docx', 'error');
     return;
   }
+
   currentFile = file;
   dropCard.classList.add('has-file');
   dropIcon.textContent = '📄';
@@ -360,48 +393,98 @@ async function setFile(file: File): Promise<void> {
   pickBtn.style.display = 'none';
   fileActions.style.display = 'flex';
   analysisPanel.hidden = false;
-  analysisPanel.innerHTML = '<div class="analysis-loading">Анализируем структуру DOCX…</div>';
+  analysisPanel.innerHTML =
+    '<div class="analysis-loading">Анализируем структуру DOCX…</div>';
+
   setStatus('Файл принят. Выполняем первичный анализ…', 'info');
+
   try {
     const analysis = await analyzeDocx(await readDocx(file));
+
     if (currentFile !== file) return;
+
     renderAnalysis(analysis);
-    setStatus('Первичный анализ завершён. Документ готов к следующему этапу.', 'success');
+
+    setStatus(
+      'Первичный анализ завершён. Документ готов к следующему этапу.',
+      'success',
+    );
   } catch (error) {
     if (currentFile !== file) return;
+
     analysisPanel.replaceChildren();
     analysisPanel.hidden = true;
-    setStatus('Не удалось проанализировать DOCX: ' + (error as Error).message, 'error');
+
+    setStatus(
+      'Не удалось проанализировать DOCX: ' +
+        (error as Error).message,
+      'error',
+    );
   }
 }
 
 function renderAnalysis(analysis: DocxAnalysis): void {
   analysisPanel.replaceChildren();
+
   const heading = document.createElement('h2');
   heading.textContent = 'Предварительный анализ документа';
+
   const intro = document.createElement('p');
   intro.className = 'analysis-intro';
-  intro.textContent = 'Это инвентаризация содержимого DOCX, а не автоматическое решение об удалении объектов. Подозрительные элементы сначала отмечаются для проверки.';
+  intro.textContent =
+    'Это инвентаризация содержимого DOCX, а не автоматическое решение об удалении объектов. Подозрительные элементы сначала отмечаются для проверки.';
+
   const metrics = document.createElement('div');
   metrics.className = 'analysis-metrics';
+
   for (const metric of analysis.metrics) {
     const card = document.createElement('article');
     card.className = 'analysis-metric';
-    const label = document.createElement('span'); label.textContent = metric.label;
-    const value = document.createElement('strong'); value.textContent = String(metric.value);
+
+    const label = document.createElement('span');
+    label.textContent = metric.label;
+
+    const value = document.createElement('strong');
+    value.textContent = String(metric.value);
+
     card.append(label, value);
-    if (metric.note) { const note = document.createElement('small'); note.textContent = metric.note; card.append(note); }
+
+    if (metric.note) {
+      const note = document.createElement('small');
+      note.textContent = metric.note;
+      card.append(note);
+    }
+
     metrics.append(card);
   }
-  const findingsTitle = document.createElement('h3'); findingsTitle.textContent = 'Что требует внимания';
-  const findings = document.createElement('div'); findings.className = 'analysis-findings';
+
+  const findingsTitle = document.createElement('h3');
+  findingsTitle.textContent = 'Что требует внимания';
+
+  const findings = document.createElement('div');
+  findings.className = 'analysis-findings';
+
   for (const finding of analysis.findings) {
-    const item = document.createElement('article'); item.className = `analysis-finding ${finding.level}`;
-    const title = document.createElement('strong'); title.textContent = finding.title;
-    const detail = document.createElement('p'); detail.textContent = finding.detail;
-    item.append(title, detail); findings.append(item);
+    const item = document.createElement('article');
+    item.className = `analysis-finding ${finding.level}`;
+
+    const title = document.createElement('strong');
+    title.textContent = finding.title;
+
+    const detail = document.createElement('p');
+    detail.textContent = finding.detail;
+
+    item.append(title, detail);
+    findings.append(item);
   }
-  analysisPanel.append(heading, intro, metrics, findingsTitle, findings);
+
+  analysisPanel.append(
+    heading,
+    intro,
+    metrics,
+    findingsTitle,
+    findings,
+  );
 }
 
 function resetCard(): void {
@@ -410,7 +493,8 @@ function resetCard(): void {
   dropCard.classList.remove('has-file');
   dropIcon.textContent = '⇪';
   dropTitle.textContent = 'Перетащите .docx в любое место страницы';
-  dropHint.textContent = 'Файл обрабатывается локально в браузере и никуда не загружается';
+  dropHint.textContent =
+    'Файл обрабатывается локально в браузере и никуда не загружается';
   pickBtn.style.display = '';
   fileActions.style.display = 'none';
   setStatus('');
@@ -419,36 +503,52 @@ function resetCard(): void {
 }
 
 fileInput.addEventListener('change', () => {
-  const f = fileInput.files?.[0];
-  if (f) setFile(f);
+  const file = fileInput.files?.[0];
+
+  if (file) {
+    setFile(file);
+  }
 });
+
 replaceBtn.addEventListener('click', () => fileInput.click());
 
 let dragCounter = 0;
-window.addEventListener('dragenter', (e) => {
+
+window.addEventListener('dragenter', e => {
   e.preventDefault();
   dragCounter++;
   dragOverlay.classList.add('active');
 });
-window.addEventListener('dragover', (e) => e.preventDefault());
-window.addEventListener('dragleave', (e) => {
+
+window.addEventListener('dragover', e => {
+  e.preventDefault();
+});
+
+window.addEventListener('dragleave', e => {
   e.preventDefault();
   dragCounter--;
+
   if (dragCounter <= 0) {
     dragCounter = 0;
     dragOverlay.classList.remove('active');
   }
 });
-window.addEventListener('drop', (e) => {
+
+window.addEventListener('drop', e => {
   e.preventDefault();
   dragCounter = 0;
   dragOverlay.classList.remove('active');
-  const f = e.dataTransfer?.files?.[0];
-  if (f) setFile(f);
+
+  const file = e.dataTransfer?.files?.[0];
+
+  if (file) {
+    setFile(file);
+  }
 });
 
 editBtn.addEventListener('click', async () => {
   if (!currentFile) return;
+
   try {
     editBtn.disabled = true;
     setStatus('Применяем ГОСТ…', 'info');
@@ -459,19 +559,45 @@ editBtn.addEventListener('click', async () => {
       cityAndYear: state.cityAndYear.replace(/\s*\|\s*/g, '\n'),
     };
 
+    // Читаем исходный документ.
     const parts = await readDocx(currentFile);
-    const newStyles = parts.stylesXml ? applyStyles(parts.stylesXml, GOST_PRESET) : undefined;
+
+    // Сначала нормализуем стили.
+    const newStyles = parts.stylesXml
+      ? applyStyles(parts.stylesXml, GOST_PRESET)
+      : undefined;
+
+    // Анализ структуры при обработке должен учитывать
+    // уже нормализованные стили.
+    const stylesForDocument =
+      newStyles ?? parts.stylesXml ?? undefined;
+
+    // Нормализуем настоящие определения списков Word.
+    const newNumbering = parts.numberingXml
+      ? normalizeNumberingXml(parts.numberingXml)
+      : undefined;
+
+    // Затем нормализуем содержимое и секции.
     let newDocument = applySection(
       parts.documentXml,
       GOST_PRESET,
       options,
-      parts.stylesXml,
+      stylesForDocument,
     );
-    newDocument = postprocess(newDocument, GOST_PRESET, options);
 
+    // Титульный лист и шапку добавляем после нормализации
+    // основного документа.
+    newDocument = postprocess(
+      newDocument,
+      GOST_PRESET,
+      options,
+    );
+
+    // Сохраняем обработанные части DOCX.
     const blob = await writeDocx(parts, {
       stylesXml: newStyles,
       documentXml: newDocument,
+      numberingXml: newNumbering,
       pageNumbers: options.pageNumbers,
       pageNumberPosition: options.pageNumberPosition,
       hasTitlePage: options.addTitlePage,
@@ -479,14 +605,28 @@ editBtn.addEventListener('click', async () => {
 
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
+
     a.href = url;
-    a.download = currentFile.name.replace(/\.docx$/i, '_ГОСТ.docx');
+    a.download = currentFile.name.replace(
+      /\.docx$/i,
+      '_ГОСТ.docx',
+    );
+
+    document.body.appendChild(a);
     a.click();
-    URL.revokeObjectURL(url);
+    a.remove();
+
+    // Не отзываем URL сразу после click:
+    // браузеру нужно время начать загрузку.
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 
     setStatus('Готово! Файл _ГОСТ.docx скачан.', 'success');
   } catch (e) {
-    setStatus('Ошибка: ' + (e as Error).message, 'error');
+    const message = e instanceof Error
+      ? e.message
+      : 'Неизвестная ошибка';
+
+    setStatus('Ошибка: ' + message, 'error');
   } finally {
     editBtn.disabled = false;
   }

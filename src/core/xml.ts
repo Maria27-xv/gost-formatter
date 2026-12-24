@@ -1,128 +1,460 @@
-export const W_NS = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+export const W_NS =
+  'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 
+/**
+ * Порядок элементов в основных OOXML-структурах.
+ * Нужен для корректной вставки новых элементов.
+ */
+const CHILD_ORDER: Record<string, string[]> = {
+  pPr: [
+    'pStyle',
+    'keepNext',
+    'keepLines',
+    'pageBreakBefore',
+    'framePr',
+    'widowControl',
+    'numPr',
+    'suppressLineNumbers',
+    'pBdr',
+    'shd',
+    'tabs',
+    'suppressAutoHyphens',
+    'kinsoku',
+    'wordWrap',
+    'overflowPunct',
+    'topLinePunct',
+    'autoSpaceDE',
+    'autoSpaceDN',
+    'bidi',
+    'adjustRightInd',
+    'snapToGrid',
+    'spacing',
+    'ind',
+    'contextualSpacing',
+    'mirrorIndents',
+    'suppressOverlap',
+    'jc',
+    'textDirection',
+    'textAlignment',
+    'textboxTightWrap',
+    'outlineLvl',
+    'divId',
+    'cnfStyle',
+    'rPr',
+    'sectPr',
+    'pPrChange',
+  ],
+
+  rPr: [
+    'rStyle',
+    'rFonts',
+    'b',
+    'bCs',
+    'i',
+    'iCs',
+    'caps',
+    'smallCaps',
+    'strike',
+    'dstrike',
+    'outline',
+    'shadow',
+    'emboss',
+    'imprint',
+    'noProof',
+    'snapToGrid',
+    'vanish',
+    'webHidden',
+    'color',
+    'spacing',
+    'w',
+    'kern',
+    'position',
+    'sz',
+    'szCs',
+    'highlight',
+    'u',
+    'effect',
+    'bdr',
+    'shd',
+    'fitText',
+    'vertAlign',
+    'rtl',
+    'cs',
+    'em',
+    'lang',
+    'eastAsianLayout',
+    'specVanish',
+    'oMath',
+    'rPrChange',
+  ],
+
+  sectPr: [
+    'headerReference',
+    'footerReference',
+    'footnotePr',
+    'endnotePr',
+    'type',
+    'pgSz',
+    'pgMar',
+    'paperSrc',
+    'pgBorders',
+    'lnNumType',
+    'pgNumType',
+    'cols',
+    'formProt',
+    'vAlign',
+    'noEndnote',
+    'titlePg',
+    'textDirection',
+    'bidi',
+    'rtlGutter',
+    'docGrid',
+    'printerSettings',
+    'sectPrChange',
+  ],
+
+  tblPr: [
+    'tblStyle',
+    'tblpPr',
+    'tblOverlap',
+    'bidiVisual',
+    'tblStyleRowBandSize',
+    'tblStyleColBandSize',
+    'tblW',
+    'jc',
+    'tblCellSpacing',
+    'tblInd',
+    'tblBorders',
+    'shd',
+    'tblLayout',
+    'tblCellMar',
+    'tblLook',
+    'tblCaption',
+    'tblDescription',
+    'tblPrChange',
+  ],
+
+  tblGrid: [],
+
+  tcPr: [
+    'cnfStyle',
+    'tcW',
+    'gridSpan',
+    'hMerge',
+    'vMerge',
+    'tcBorders',
+    'shd',
+    'noWrap',
+    'tcMar',
+    'textDirection',
+    'tcFitText',
+    'vAlign',
+    'hideMark',
+    'headers',
+    'cellIns',
+    'cellDel',
+    'cellMerge',
+    'tcPrChange',
+  ],
+
+  trPr: [
+    'cnfStyle',
+    'divId',
+    'gridBefore',
+    'gridAfter',
+    'wBefore',
+    'wAfter',
+    'cantSplit',
+    'trHeight',
+    'tblHeader',
+    'tblCellSpacing',
+    'jc',
+    'hidden',
+    'ins',
+    'del',
+    'trPrChange',
+  ],
+
+  tblBorders: [
+    'top',
+    'left',
+    'bottom',
+    'right',
+    'insideH',
+    'insideV',
+    'start',
+    'end',
+  ],
+
+  tblCellMar: [
+    'top',
+    'left',
+    'bottom',
+    'right',
+    'start',
+    'end',
+  ],
+
+  pBdr: [
+    'top',
+    'left',
+    'bottom',
+    'right',
+    'between',
+    'bar',
+  ],
+
+  rFonts: [],
+  spacing: [],
+  ind: [],
+  pgMar: [],
+  pgSz: [],
+};
+
+/**
+ * Разбирает XML-документ.
+ */
 export function parseXml(xml: string): Document {
   const parser = new DOMParser();
-  const doc = parser.parseFromString(xml, 'application/xml');
-  const error = doc.querySelector('parsererror');
-  if (error) {
-    throw new Error('Не удалось разобрать XML: ' + error.textContent);
+
+  const doc = parser.parseFromString(
+    xml,
+    'application/xml',
+  );
+
+  const errors = doc.getElementsByTagName('parsererror');
+
+  if (errors.length > 0) {
+    throw new Error(
+      'Не удалось разобрать XML: ' +
+        (errors[0].textContent ?? 'неизвестная ошибка'),
+    );
   }
+
   return doc;
 }
 
+/**
+ * Сериализует XML-документ.
+ *
+ * XMLSerializer самостоятельно сохраняет пространства имён.
+ * Не дописываем xmlns вручную.
+ */
 export function serializeXml(doc: Document): string {
-  const serializer = new XMLSerializer();
-  let xml = serializer.serializeToString(doc);
-  // Убеждаемся, что корневой элемент содержит объявление xmlns:w
-  if (!xml.includes('xmlns:w=')) {
-    xml = xml.replace(/(<[^>]+)(>)/, `$1 xmlns:w="${W_NS}"$2`);
-  }
-  return xml;
+  return new XMLSerializer().serializeToString(doc);
 }
 
-export function findW(parent: ParentNode, localName: string): Element | null {
-  const nodes = parent.querySelectorAll(`*|${localName}`);
-  for (const node of Array.from(nodes)) {
-    if (node.namespaceURI === W_NS) return node;
+/**
+ * Ищет первый элемент WordprocessingML среди потомков.
+ */
+export function findW(
+  parent: ParentNode,
+  localName: string,
+): Element | null {
+  const elements = getDescendants(parent);
+
+  for (const element of elements) {
+    if (
+      element.namespaceURI === W_NS &&
+      element.localName === localName
+    ) {
+      return element;
+    }
   }
+
   return null;
 }
 
-export function findAllW(parent: ParentNode, localName: string): Element[] {
-  const result: Element[] = [];
-  const nodes = parent.querySelectorAll(`*|${localName}`);
-  for (const node of Array.from(nodes)) {
-    if (node.namespaceURI === W_NS) result.push(node);
+/**
+ * Возвращает все элементы WordprocessingML среди потомков.
+ */
+export function findAllW(
+  parent: ParentNode,
+  localName: string,
+): Element[] {
+  return getDescendants(parent).filter(
+    element =>
+      element.namespaceURI === W_NS &&
+      element.localName === localName,
+  );
+}
+
+/**
+ * Получает потомков без включения самого parent.
+ */
+function getDescendants(parent: ParentNode): Element[] {
+  if (
+    parent instanceof Document ||
+    parent instanceof Element
+  ) {
+    const result: Element[] = [];
+    const elements = parent.getElementsByTagNameNS('*', '*');
+
+    for (let i = 0; i < elements.length; i++) {
+      result.push(elements[i]);
+    }
+
+    return result;
   }
+
+  const result: Element[] = [];
+
+  const walker = document.createTreeWalker(
+    parent,
+    NodeFilter.SHOW_ELEMENT,
+  );
+
+  let current = walker.nextNode();
+
+  while (current) {
+    if (current instanceof Element) {
+      result.push(current);
+    }
+
+    current = walker.nextNode();
+  }
+
   return result;
 }
 
-export function createW(doc: Document, localName: string): Element {
-  return doc.createElementNS(W_NS, `w:${localName}`);
+/**
+ * Создаёт элемент WordprocessingML.
+ */
+export function createW(
+  doc: Document,
+  localName: string,
+): Element {
+  return doc.createElementNS(
+    W_NS,
+    `w:${localName}`,
+  );
 }
 
-export function setWAttr(el: Element, name: string, value: string): void {
-  el.setAttributeNS(W_NS, `w:${name}`, value);
+/**
+ * Устанавливает атрибут пространства имён WordprocessingML.
+ */
+export function setWAttr(
+  element: Element,
+  name: string,
+  value: string,
+): void {
+  element.setAttributeNS(
+    W_NS,
+    `w:${name}`,
+    value,
+  );
 }
 
-export function getWAttr(el: Element, name: string): string | null {
-  return el.getAttributeNS(W_NS, name) ?? el.getAttribute(`w:${name}`);
+/**
+ * Получает атрибут WordprocessingML.
+ */
+export function getWAttr(
+  element: Element,
+  name: string,
+): string | null {
+  const value = element.getAttributeNS(W_NS, name);
+
+  if (value !== null && value !== '') {
+    return value;
+  }
+
+  const prefixedValue = element.getAttribute(`w:${name}`);
+
+  return prefixedValue || null;
 }
 
-// Точный порядок дочерних элементов по схеме OOXML
-const PPR_ORDER = [
-  'pStyle', 'keepNext', 'keepLines', 'pageBreakBefore', 'framePr', 'widowControl',
-  'numPr', 'suppressLineNumbers', 'pBdr', 'shd', 'tabs', 'suppressAutoHyphens',
-  'kinsoku', 'wordWrap', 'overflowPunct', 'topLinePunct', 'autoSpaceDE', 'autoSpaceDN',
-  'bidi', 'adjustRightInd', 'snapToGrid', 'spacing', 'ind', 'contextualSpacing',
-  'mirrorIndents', 'suppressOverlap', 'jc', 'textDirection', 'textAlignment',
-  'textboxTightWrap', 'outlineLvl', 'divId', 'cnfStyle', 'rPr', 'sectPr', 'pPrChange',
-];
+/**
+ * Ищет только непосредственного дочернего элемента.
+ */
+function findDirectW(
+  parent: Element,
+  localName: string,
+): Element | null {
+  for (const child of Array.from(parent.children)) {
+    if (
+      child.namespaceURI === W_NS &&
+      child.localName === localName
+    ) {
+      return child;
+    }
+  }
 
-const SECTPR_ORDER = [
-  'headerReference', 'footerReference', 'footnotePr', 'endnotePr', 'type',
-  'pgSz', 'pgMar', 'paperSrc', 'pgBorders', 'lnNumType', 'pgNumType', 'cols',
-  'formProt', 'vAlign', 'noEndnote', 'titlePg', 'textDirection', 'bidi',
-  'rtlGutter', 'docGrid', 'printerSettings', 'sectPrChange',
-];
+  return null;
+}
 
-const TBLPR_ORDER = [
-  'tblStyle', 'tblpPr', 'tblOverlap', 'bidiVisual', 'tblStyleRowBandSize',
-  'tblStyleColBandSize', 'tblW', 'jc', 'tblCellSpacing', 'tblInd', 'tblBorders',
-  'shd', 'tblLayout', 'tblCellMar', 'tblLook', 'tblCaption', 'tblDescription',
-];
+/**
+ * Возвращает непосредственных дочерних элементов.
+ */
+export function findDirectAllW(
+  parent: Element,
+  localName: string,
+): Element[] {
+  return Array.from(parent.children).filter(
+    child =>
+      child.namespaceURI === W_NS &&
+      child.localName === localName,
+  );
+}
 
-const TCPR_ORDER = [
-  'cnfStyle', 'tcW', 'gridSpan', 'hMerge', 'vMerge', 'tcBorders', 'shd',
-  'noWrap', 'tcMar', 'textDirection', 'tcFitText', 'vAlign', 'hideMark',
-];
+/**
+ * Вставляет элемент с учётом порядка OOXML.
+ */
+function insertOrdered(
+  parent: Element,
+  child: Element,
+  order: string[],
+): void {
+  const childIndex = order.indexOf(child.localName);
 
-const RPR_ORDER = [
-  'rStyle', 'rFonts', 'b', 'bCs', 'i', 'iCs', 'caps', 'smallCaps', 'strike',
-  'dstrike', 'outline', 'shadow', 'emboss', 'imprint', 'noProof', 'snapToGrid',
-  'vanish', 'webHidden', 'color', 'spacing', 'w', 'kern', 'position', 'sz',
-  'szCs', 'highlight', 'u', 'effect', 'bdr', 'shd', 'fitText', 'vertAlign',
-  'rtl', 'cs', 'em', 'lang', 'eastAsianLayout', 'specVanish', 'oMath',
-];
-
-function insertOrdered(parent: Element, child: Element, order: string[]): void {
-  const idx = order.indexOf(child.localName);
-  if (idx === -1) {
+  if (childIndex === -1) {
     parent.appendChild(child);
     return;
   }
-  const children = Array.from(parent.children);
-  const next = children.find(c => {
-    const cIdx = order.indexOf(c.localName);
-    return cIdx !== -1 && cIdx > idx;
-  });
-  if (next) parent.insertBefore(child, next);
-  else parent.appendChild(child);
+
+  for (const existing of Array.from(parent.children)) {
+    if (existing.namespaceURI !== W_NS) {
+      continue;
+    }
+
+    const existingIndex = order.indexOf(existing.localName);
+
+    if (
+      existingIndex !== -1 &&
+      existingIndex > childIndex
+    ) {
+      parent.insertBefore(child, existing);
+      return;
+    }
+  }
+
+  parent.appendChild(child);
 }
 
-export function ensureW(parent: Element, localName: string): Element {
-  const existing = findW(parent, localName);
-  if (existing) return existing;
-  const el = createW(parent.ownerDocument, localName);
+/**
+ * Обеспечивает наличие непосредственного дочернего элемента.
+ */
+export function ensureW(
+  parent: Element,
+  localName: string,
+): Element {
+  const existing = findDirectW(parent, localName);
 
-  switch (parent.localName) {
-    case 'pPr':
-      insertOrdered(parent, el, PPR_ORDER);
-      break;
-    case 'sectPr':
-      insertOrdered(parent, el, SECTPR_ORDER);
-      break;
-    case 'tblPr':
-      insertOrdered(parent, el, TBLPR_ORDER);
-      break;
-    case 'tcPr':
-      insertOrdered(parent, el, TCPR_ORDER);
-      break;
-    case 'rPr':
-      insertOrdered(parent, el, RPR_ORDER);
-      break;
-    default:
-      parent.appendChild(el);
+  if (existing) {
+    return existing;
   }
-  return el;
+
+  const child = createW(
+    parent.ownerDocument,
+    localName,
+  );
+
+  const order = CHILD_ORDER[parent.localName];
+
+  if (order) {
+    insertOrdered(parent, child, order);
+  } else {
+    parent.appendChild(child);
+  }
+
+  return child;
 }

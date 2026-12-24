@@ -15,14 +15,25 @@ import type { Preset } from '../presets/types';
 const W_NS =
   'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 
+const HEADING_SPACING_TWIPS = 680;
+
+interface StyleInfo {
+  id: string;
+  name: string;
+  basedOn: string | null;
+  element: Element;
+}
+
 export function applyStyles(
   stylesXml: string,
   preset: Preset,
 ): string {
   const doc = parseXml(stylesXml);
 
-  removeParagraphBordersFromStyles(doc);
   applyDocDefaults(doc, preset);
+
+  let styles = findAllW(doc, 'style');
+  let styleMap = readStyleMap(styles);
 
   let normal = findStyle(doc, 'Normal');
 
@@ -32,36 +43,38 @@ export function applyStyles(
 
   if (!normal) {
     normal = createNormalStyle(doc);
+    styles = findAllW(doc, 'style');
+    styleMap = readStyleMap(styles);
   }
-
-  const styles = findAllW(doc, 'style');
 
   for (const style of styles) {
     const type = getWAttr(style, 'type');
-    const styleId = getWAttr(style, 'styleId') ?? '';
 
-    const heading = isHeadingStyle(styleId);
-    const listStyle = hasNumPr(style);
-
-    const rPr = ensureW(style, 'rPr');
-
-    applyRunProps(rPr, preset);
-
-    // Убираем подчёркивания из всех стилей.
-    // Жирность и курсив сохраняем у заголовков.
-    clearUnderline(rPr);
-
-    // У обычных стилей удаляем случайное выделение.
-    // Для заголовков оставляем предусмотренное стилем начертание.
-    if (!heading) {
-      clearEmphasis(rPr);
+    if (type !== 'paragraph' && type !== 'character') {
+      continue;
     }
 
-    if (type === 'paragraph') {
-      const pPr = ensureW(style, 'pPr');
+    const styleId = getWAttr(style, 'styleId') ?? '';
+    const heading = isHeadingStyle(styleId, styleMap);
 
+    const listStyle =
+      type === 'paragraph' &&
+      isListStyle(styleId, styleMap);
+
+    const hyperlinkStyle =
+      type === 'character' &&
+      isHyperlinkStyle(styleId, styleMap);
+
+    applyRunProps(
+      ensureW(style, 'rPr'),
+      preset,
+      hyperlinkStyle,
+      heading,
+    );
+
+    if (type === 'paragraph') {
       applyParagraphProps(
-        pPr,
+        ensureW(style, 'pPr'),
         preset,
         style === normal,
         listStyle,
@@ -70,12 +83,12 @@ export function applyStyles(
     }
   }
 
-  // Дополнительно нормализуем основной стиль.
-  const normalRun = ensureW(normal, 'rPr');
-
-  applyRunProps(normalRun, preset);
-  clearEmphasis(normalRun);
-  clearUnderline(normalRun);
+  applyRunProps(
+    ensureW(normal, 'rPr'),
+    preset,
+    false,
+    false,
+  );
 
   applyParagraphProps(
     ensureW(normal, 'pPr'),
@@ -85,7 +98,6 @@ export function applyStyles(
     false,
   );
 
-  // Удаляем ссылки на тему документа.
   for (const rFonts of findAllW(doc, 'rFonts')) {
     removeWAttrs(rFonts, [
       'asciiTheme',
@@ -97,6 +109,42 @@ export function applyStyles(
 
   return serializeXml(doc);
 }
+
+/* =========================================================
+   STYLE MAP
+   ========================================================= */
+
+function readStyleMap(
+  styles: Element[],
+): Map<string, StyleInfo> {
+  const result = new Map<string, StyleInfo>();
+
+  for (const style of styles) {
+    const id = getWAttr(style, 'styleId');
+
+    if (!id) continue;
+
+    const nameElement = findW(style, 'name');
+    const basedOnElement = findW(style, 'basedOn');
+
+    result.set(id, {
+      id,
+      name: nameElement
+        ? getWAttr(nameElement, 'val') ?? id
+        : id,
+      basedOn: basedOnElement
+        ? getWAttr(basedOnElement, 'val')
+        : null,
+      element: style,
+    });
+  }
+
+  return result;
+}
+
+/* =========================================================
+   DOCUMENT DEFAULTS
+   ========================================================= */
 
 function applyDocDefaults(
   doc: Document,
@@ -118,11 +166,12 @@ function applyDocDefaults(
     defaults.appendChild(rPrDefault);
   }
 
-  const defaultRun = ensureW(rPrDefault, 'rPr');
-
-  applyRunProps(defaultRun, preset);
-  clearEmphasis(defaultRun);
-  clearUnderline(defaultRun);
+  applyRunProps(
+    ensureW(rPrDefault, 'rPr'),
+    preset,
+    false,
+    false,
+  );
 
   let pPrDefault = findW(defaults, 'pPrDefault');
 
@@ -140,13 +189,24 @@ function applyDocDefaults(
   );
 }
 
+/* =========================================================
+   RUN PROPERTIES
+   ========================================================= */
+
 function applyRunProps(
   rPr: Element,
   preset: Preset,
+  preserveHyperlinkFormatting: boolean,
+  isHeading: boolean,
 ): void {
   const fonts = ensureW(rPr, 'rFonts');
 
-  for (const key of ['ascii', 'hAnsi', 'cs', 'eastAsia']) {
+  for (const key of [
+    'ascii',
+    'hAnsi',
+    'cs',
+    'eastAsia',
+  ]) {
     setWAttr(fonts, key, preset.font);
   }
 
@@ -157,15 +217,19 @@ function applyRunProps(
     'eastAsiaTheme',
   ]);
 
-  const color = ensureW(rPr, 'color');
+  // Не перекрашиваем гиперссылки:
+  // у них должен сохраниться исходный цвет.
+  if (!preserveHyperlinkFormatting) {
+    const color = ensureW(rPr, 'color');
 
-  setWAttr(color, 'val', '000000');
+    setWAttr(color, 'val', '000000');
 
-  removeWAttrs(color, [
-    'themeColor',
-    'themeTint',
-    'themeShade',
-  ]);
+    removeWAttrs(color, [
+      'themeColor',
+      'themeTint',
+      'themeShade',
+    ]);
+  }
 
   const size = String(
     ptToHalfPoints(preset.fontSizePt),
@@ -174,53 +238,40 @@ function applyRunProps(
   setWAttr(ensureW(rPr, 'sz'), 'val', size);
   setWAttr(ensureW(rPr, 'szCs'), 'val', size);
 
-  for (const name of [
+  // Жирный задаётся только для стилей заголовков.
+  if (isHeading) {
+    setWAttr(ensureW(rPr, 'b'), 'val', '1');
+    setWAttr(ensureW(rPr, 'bCs'), 'val', '1');
+  } else {
+    removeDirectChildren(rPr, ['b', 'bCs']);
+  }
+
+  // Курсив исходного оформления не переносим.
+  removeDirectChildren(rPr, ['i', 'iCs']);
+
+  // Убираем искусственное преобразование регистра.
+  setWAttr(ensureW(rPr, 'caps'), 'val', '0');
+  setWAttr(ensureW(rPr, 'smallCaps'), 'val', '0');
+
+  // Убираем подсветку и декоративные эффекты.
+  removeDirectChildren(rPr, [
     'highlight',
     'outline',
     'shadow',
     'emboss',
     'imprint',
-  ]) {
-    for (const element of findAllW(rPr, name)) {
-      element.remove();
-    }
+  ]);
+
+  // Обычное подчёркивание удаляем.
+  // В стиле гиперссылки сохраняем.
+  if (!preserveHyperlinkFormatting) {
+    removeDirectChildren(rPr, ['u']);
   }
 }
 
-function clearEmphasis(rPr: Element): void {
-  for (const name of [
-    'b',
-    'bCs',
-    'i',
-    'iCs',
-  ]) {
-    for (const element of findAllW(rPr, name)) {
-      element.remove();
-    }
-  }
-}
-
-function clearUnderline(rPr: Element): void {
-  for (const element of findAllW(rPr, 'u')) {
-    element.remove();
-  }
-}
-
-function isHeadingStyle(styleId: string): boolean {
-  return /^(heading|заголовок|title|subtitle)/i.test(styleId);
-}
-
-function hasNumPr(style: Element): boolean {
-  const numPr = findAllW(style, 'numPr')[0];
-
-  if (!numPr) {
-    return false;
-  }
-
-  const numId = findAllW(numPr, 'numId')[0];
-
-  return !!numId && getWAttr(numId, 'val') !== '0';
-}
+/* =========================================================
+   PARAGRAPH PROPERTIES
+   ========================================================= */
 
 function applyParagraphProps(
   pPr: Element,
@@ -229,10 +280,32 @@ function applyParagraphProps(
   isListStyle: boolean,
   isHeading: boolean,
 ): void {
+  // Не удаляем pageBreakBefore и существующие настройки
+  // keepNext/keepLines: они могут быть намеренными.
+  // Новые keepNext принудительно не добавляем.
+
+  if (isHeading) {
+    setWAttr(ensureW(pPr, 'keepLines'), 'val', '1');
+  }
+
   const spacing = ensureW(pPr, 'spacing');
 
-  setWAttr(spacing, 'before', '0');
-  setWAttr(spacing, 'after', '0');
+  if (isHeading) {
+    setWAttr(
+      spacing,
+      'before',
+      String(HEADING_SPACING_TWIPS),
+    );
+
+    setWAttr(
+      spacing,
+      'after',
+      String(HEADING_SPACING_TWIPS),
+    );
+  } else {
+    setWAttr(spacing, 'before', '0');
+    setWAttr(spacing, 'after', '0');
+  }
 
   setWAttr(
     spacing,
@@ -242,29 +315,27 @@ function applyParagraphProps(
 
   setWAttr(spacing, 'lineRule', 'auto');
 
-  if (!isListStyle) {
+  // Не изменяем отступы стилей списков и прочих стилей.
+  // Для Normal задаём только отступ первой строки,
+  // не сбрасывая уже существующие левые и правые отступы.
+  if (isNormal && !isListStyle && !isHeading) {
     const ind = ensureW(pPr, 'ind');
 
-    setWAttr(ind, 'left', '0');
-    setWAttr(ind, 'right', '0');
+    const hasFirstLine =
+      getWAttr(ind, 'firstLine') !== null ||
+      getWAttr(ind, 'hanging') !== null ||
+      getWAttr(ind, 'firstLineChars') !== null ||
+      getWAttr(ind, 'hangingChars') !== null;
 
-    const firstLine =
-      isNormal && !isHeading
-        ? String(cmToTwips(preset.firstLineIndentCm))
-        : '0';
-
-    setWAttr(ind, 'firstLine', firstLine);
-
-    removeWAttrs(ind, [
-      'hanging',
-      'firstLineChars',
-      'hangingChars',
-      'leftChars',
-      'rightChars',
-    ]);
+    if (!hasFirstLine) {
+      setWAttr(
+        ind,
+        'firstLine',
+        String(cmToTwips(preset.firstLineIndentCm)),
+      );
+    }
   }
 
-  // Сохраняем существующее выравнивание заголовков.
   if (!isHeading) {
     setWAttr(
       ensureW(pPr, 'jc'),
@@ -273,6 +344,129 @@ function applyParagraphProps(
     );
   }
 }
+
+/* =========================================================
+   HEADING STYLES
+   ========================================================= */
+
+function isHeadingStyle(
+  styleId: string,
+  styles: Map<string, StyleInfo>,
+): boolean {
+  const visited = new Set<string>();
+  let current: string | null = styleId;
+
+  while (current && !visited.has(current)) {
+    visited.add(current);
+
+    const info = styles.get(current);
+    if (!info) break;
+
+    const identity = `${info.id} ${info.name}`;
+
+    if (
+      /heading|заголовок|title|subtitle/i.test(identity)
+    ) {
+      return true;
+    }
+
+    const outline = findW(
+      info.element,
+      'outlineLvl',
+    );
+
+    if (outline) {
+      const level = Number(
+        getWAttr(outline, 'val'),
+      );
+
+      if (
+        Number.isInteger(level) &&
+        level >= 0 &&
+        level <= 8
+      ) {
+        return true;
+      }
+    }
+
+    current = info.basedOn;
+  }
+
+  return false;
+}
+
+/* =========================================================
+   HYPERLINK STYLES
+   ========================================================= */
+
+function isHyperlinkStyle(
+  styleId: string,
+  styles: Map<string, StyleInfo>,
+): boolean {
+  const visited = new Set<string>();
+  let current: string | null = styleId;
+
+  while (current && !visited.has(current)) {
+    visited.add(current);
+
+    const info = styles.get(current);
+    if (!info) break;
+
+    const identity = `${info.id} ${info.name}`;
+
+    if (/hyperlink|гиперссылк/i.test(identity)) {
+      return true;
+    }
+
+    current = info.basedOn;
+  }
+
+  return false;
+}
+
+/* =========================================================
+   LIST STYLES
+   ========================================================= */
+
+function isListStyle(
+  styleId: string,
+  styles: Map<string, StyleInfo>,
+): boolean {
+  const visited = new Set<string>();
+  let current: string | null = styleId;
+
+  while (current && !visited.has(current)) {
+    visited.add(current);
+
+    const info = styles.get(current);
+    if (!info) break;
+
+    if (hasNumPr(info.element)) {
+      return true;
+    }
+
+    current = info.basedOn;
+  }
+
+  return false;
+}
+
+function hasNumPr(style: Element): boolean {
+  const numPr = findW(style, 'numPr');
+
+  if (!numPr) return false;
+
+  const numId = findW(numPr, 'numId');
+
+  return (
+    !!numId &&
+    getWAttr(numId, 'val') !== '0'
+  );
+}
+
+/* =========================================================
+   XML HELPERS
+   ========================================================= */
 
 function removeWAttrs(
   element: Element,
@@ -284,13 +478,36 @@ function removeWAttrs(
   }
 }
 
+function removeDirectChildren(
+  parent: Element,
+  names: string[],
+): void {
+  const nameSet = new Set(names);
+
+  for (const child of Array.from(parent.children)) {
+    if (
+      child.namespaceURI === W_NS &&
+      nameSet.has(child.localName)
+    ) {
+      child.remove();
+    }
+  }
+}
+
+/* =========================================================
+   STYLE LOOKUP
+   ========================================================= */
+
 function findStyle(
   doc: Document,
   styleId: string,
 ): Element | null {
-  return findAllW(doc, 'style').find(
-    style => getWAttr(style, 'styleId') === styleId,
-  ) ?? null;
+  return (
+    findAllW(doc, 'style').find(
+      style =>
+        getWAttr(style, 'styleId') === styleId,
+    ) ?? null
+  );
 }
 
 function findDefaultParagraphStyle(
@@ -306,13 +523,20 @@ function findDefaultParagraphStyle(
       ),
     ) ??
     styles.find(
-      style => getWAttr(style, 'type') === 'paragraph',
+      style =>
+        getWAttr(style, 'type') === 'paragraph',
     ) ??
     null
   );
 }
 
-function createNormalStyle(doc: Document): Element {
+/* =========================================================
+   CREATE NORMAL STYLE
+   ========================================================= */
+
+function createNormalStyle(
+  doc: Document,
+): Element {
   const style = createW(doc, 'style');
 
   setWAttr(style, 'type', 'paragraph');
@@ -327,14 +551,4 @@ function createNormalStyle(doc: Document): Element {
   doc.documentElement.appendChild(style);
 
   return style;
-}
-
-function removeParagraphBordersFromStyles(
-  doc: Document,
-): void {
-  for (const pPr of findAllW(doc, 'pPr')) {
-    for (const border of findAllW(pPr, 'pBdr')) {
-      border.remove();
-    }
-  }
 }
